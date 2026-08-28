@@ -1,0 +1,8 @@
+{
+  "name": "Sistema de Afiliados e Indicação LEE Token",
+  "description": "Plataforma completa de afiliados e indicações com aprovação administrativa de cadastros e recompensas em Token LEE.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
