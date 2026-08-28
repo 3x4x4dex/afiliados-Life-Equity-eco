@@ -133,7 +133,7 @@ export const WithdrawalModal: React.FC<WithdrawalModalProps> = ({
     }
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
 
@@ -155,7 +155,7 @@ export const WithdrawalModal: React.FC<WithdrawalModalProps> = ({
       return;
     }
 
-    const res = storageService.requestWithdrawal({
+    const res = await storageService.requestWithdrawal({
       userId: user.id,
       tokenAmount,
       walletAddress: cleanAddress,

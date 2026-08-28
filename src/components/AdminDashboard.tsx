@@ -129,20 +129,25 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = () => {
   };
 
   // Handle Token Settings Save
-  const handleSaveSettings = (e: React.FormEvent) => {
+  const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
-    storageService.updateSettings({
-      rewardPerReferral: Number(rewardPerReferral),
-      welcomeBonus: Number(welcomeBonus),
-      tokenValueBrl: Number(tokenValueBrl),
-      minWithdrawalTokens: Number(minWithdrawalTokens),
-    });
 
-    showToast(
-      'Configurações Salvas!',
-      `Recompensa por indicação atualizada para ${rewardPerReferral} Tokens LEE.`,
-      'success',
-    );
+    try {
+      await storageService.updateSettings({
+        rewardPerReferral: Number(rewardPerReferral),
+        welcomeBonus: Number(welcomeBonus),
+        tokenValueBrl: Number(tokenValueBrl),
+        minWithdrawalTokens: Number(minWithdrawalTokens),
+      });
+
+      showToast(
+        'Configurações Salvas!',
+        `Recompensa por indicação atualizada para ${rewardPerReferral} Tokens LEE.`,
+        'success',
+      );
+    } catch (error) {
+      showToast('Erro ao salvar', 'Não foi possível atualizar as regras de token e afiliado.', 'error');
+    }
   };
 
   // Handle Manual Token Adjustment

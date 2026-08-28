@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { WithdrawalRequest, TokenSettings } from '../types';
 import { storageService } from '../services/storageService';
+import { supabaseService } from '../services/supabaseService';
 import { formatBRL, formatLEE, formatDate } from '../utils/formatters';
 import { LeeTokenIcon } from './LeeTokenIcon';
 import {
@@ -34,7 +35,27 @@ interface AdminWithdrawalsManagerProps {
 
 export const AdminWithdrawalsManager: React.FC<AdminWithdrawalsManagerProps> = ({ settings }) => {
   const { showToast } = useToast();
-  const allWithdrawals = storageService.getWithdrawals();
+  const [allWithdrawals, setAllWithdrawals] = useState<WithdrawalRequest[]>(() => storageService.getWithdrawals());
+
+  useEffect(() => {
+    const syncWithdrawals = async () => {
+      if (supabaseService.getConfig().isConnected) {
+        const res = await storageService.importFromSupabase();
+        if (res.success) {
+          setAllWithdrawals(storageService.getWithdrawals());
+        }
+      }
+      setAllWithdrawals(storageService.getWithdrawals());
+    };
+
+    void syncWithdrawals();
+
+    const unsubscribe = storageService.subscribe(() => {
+      setAllWithdrawals(storageService.getWithdrawals());
+    });
+
+    return () => unsubscribe();
+  }, []);
 
   const [statusFilter, setStatusFilter] = useState<'all' | 'pending' | 'approved' | 'rejected'>('pending');
   const [searchTerm, setSearchTerm] = useState('');
@@ -89,7 +110,7 @@ export const AdminWithdrawalsManager: React.FC<AdminWithdrawalsManagerProps> = (
   };
 
   // Confirm Approval
-  const handleConfirmApproval = (e: React.FormEvent) => {
+  const handleConfirmApproval = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!approvingWd) return;
 
@@ -97,7 +118,7 @@ export const AdminWithdrawalsManager: React.FC<AdminWithdrawalsManagerProps> = (
       txHash.trim() ||
       `0x${Array.from({ length: 64 }, () => Math.floor(Math.random() * 16).toString(16)).join('')}`;
 
-    const res = storageService.approveWithdrawal(
+    const res = await storageService.approveWithdrawal(
       approvingWd.id,
       finalHash,
       adminNotes.trim() || 'Transferência realizada com sucesso na rede Polygon PoS.',
@@ -123,11 +144,11 @@ export const AdminWithdrawalsManager: React.FC<AdminWithdrawalsManagerProps> = (
   };
 
   // Confirm Rejection & Refund
-  const handleConfirmRejection = (e: React.FormEvent) => {
+  const handleConfirmRejection = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!rejectingWd) return;
 
-    const res = storageService.rejectWithdrawal(
+    const res = await storageService.rejectWithdrawal(
       rejectingWd.id,
       rejectionReason.trim() || 'Endereço de carteira Polygon incorreto ou não suportado.',
     );

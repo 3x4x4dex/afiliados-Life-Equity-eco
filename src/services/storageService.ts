@@ -348,7 +348,7 @@ class StorageService {
     }
   }
 
-  public updateSettings(newSettings: Partial<TokenSettings>): TokenSettings {
+  public async updateSettings(newSettings: Partial<TokenSettings>): Promise<TokenSettings> {
     const current = this.getSettings();
     const updated: TokenSettings = {
       ...current,
@@ -357,10 +357,16 @@ class StorageService {
       welcomeBonus: newSettings.welcomeBonus !== undefined ? Number(newSettings.welcomeBonus) : current.welcomeBonus,
       tokenValueBrl: newSettings.tokenValueBrl !== undefined ? Number(newSettings.tokenValueBrl) : current.tokenValueBrl,
       minWithdrawalTokens: newSettings.minWithdrawalTokens !== undefined ? Number(newSettings.minWithdrawalTokens) : current.minWithdrawalTokens,
+      systemName: newSettings.systemName ?? current.systemName,
     };
+
     localStorage.setItem(STORAGE_KEYS.SETTINGS, JSON.stringify(updated));
     this.notify();
-    supabaseService.upsertSettings(updated);
+
+    if (supabaseService.getConfig().isConnected && supabaseService.getClient()) {
+      await supabaseService.upsertSettings(updated);
+    }
+
     return updated;
   }
 
@@ -531,13 +537,13 @@ class StorageService {
     this.notify();
   }
 
-  public requestWithdrawal(params: {
+  public async requestWithdrawal(params: {
     userId: string;
     tokenAmount: number;
     walletAddress: string;
     walletProvider: 'metamask' | 'trustwallet';
     network?: 'polygon';
-  }): { success: boolean; error?: string; withdrawal?: WithdrawalRequest } {
+  }): Promise<{ success: boolean; error?: string; withdrawal?: WithdrawalRequest }> {
     const user = this.getUserById(params.userId);
     if (!user) return { success: false, error: 'Usuário não encontrado.' };
 
@@ -564,13 +570,28 @@ class StorageService {
     const normalizedTokenAmount = parseFloat(Number(params.tokenAmount).toFixed(8));
     const brlAmount = parseFloat((normalizedTokenAmount * settings.tokenValueBrl).toFixed(8));
 
-    // Deduct tokens from user available balance
     const users = this.getUsers();
     const userIdx = users.findIndex((u) => u.id === params.userId);
     if (userIdx !== -1) {
       users[userIdx].tokenBalance = Math.max(0, parseFloat((users[userIdx].tokenBalance - normalizedTokenAmount).toFixed(8)));
       this.saveUsers(users);
-      supabaseService.upsertUser(users[userIdx]);
+
+      const userPersisted = await supabaseService.upsertUser(users[userIdx]);
+      if (!userPersisted) {
+        const fullSync = await supabaseService.syncAllToSupabase({
+          users: this.getUsers(),
+          settings: this.getSettings(),
+          withdrawals: this.getWithdrawals(),
+          transactions: this.getTransactions(),
+        });
+
+        if (!fullSync.success) {
+          return {
+            success: false,
+            error: 'Não foi possível sincronizar o usuário e a solicitação ao banco. Verifique a conexão do Supabase e a tabela public.users.',
+          };
+        }
+      }
     }
 
     const withdrawals = this.getWithdrawals();
@@ -592,7 +613,24 @@ class StorageService {
 
     withdrawals.unshift(newWithdrawal);
     this.saveWithdrawals(withdrawals);
-    supabaseService.upsertWithdrawal(newWithdrawal);
+
+    const saved = await supabaseService.upsertWithdrawal(newWithdrawal);
+    if (!saved) {
+      const fullSync = await supabaseService.syncAllToSupabase({
+        users: this.getUsers(),
+        settings: this.getSettings(),
+        withdrawals: this.getWithdrawals(),
+        transactions: this.getTransactions(),
+      });
+
+      if (!fullSync.success) {
+        return {
+          success: false,
+          error: 'A solicitação foi salva localmente, mas não foi enviada para a tabela withdrawals do Supabase. Verifique a conexão com o banco e a estrutura da tabela public.withdrawals.',
+          withdrawal: newWithdrawal,
+        };
+      }
+    }
 
     const providerLabel = params.walletProvider === 'metamask' ? 'MetaMask' : 'Trust Wallet';
     const tx = this.addTransaction({
@@ -604,16 +642,16 @@ class StorageService {
       createdAt: new Date().toISOString(),
       status: 'pending',
     });
-    supabaseService.insertTransaction(tx);
+    await supabaseService.insertTransaction(tx);
 
     return { success: true, withdrawal: newWithdrawal };
   }
 
-  public approveWithdrawal(
+  public async approveWithdrawal(
     withdrawalId: string,
     proofOfPayment?: string,
     adminNotes?: string,
-  ): { success: boolean; error?: string; withdrawal?: WithdrawalRequest } {
+  ): Promise<{ success: boolean; error?: string; withdrawal?: WithdrawalRequest }> {
     const withdrawals = this.getWithdrawals();
     const item = withdrawals.find((w) => w.id === withdrawalId);
     if (!item) return { success: false, error: 'Solicitação de saque não encontrada.' };
@@ -630,9 +668,11 @@ class StorageService {
     item.adminNotes = adminNotes || 'Transferência realizada com sucesso na rede Polygon PoS.';
 
     this.saveWithdrawals(withdrawals);
-    supabaseService.upsertWithdrawal(item);
+    const saved = await supabaseService.upsertWithdrawal(item);
+    if (!saved) {
+      return { success: false, error: 'Não foi possível registrar a aprovação do saque no Supabase.' };
+    }
 
-    // Update corresponding transaction status to completed
     const transactions = this.getTransactions();
     const tx = transactions.find(
       (t) => t.userId === item.userId && t.type === 'redemption' && t.status === 'pending',
@@ -641,17 +681,17 @@ class StorageService {
       tx.status = 'completed';
       tx.description = `${tx.description} [LIQUIDADO POLYGON]`;
       localStorage.setItem(STORAGE_KEYS.TRANSACTIONS, JSON.stringify(transactions));
-      supabaseService.insertTransaction(tx);
+      await supabaseService.insertTransaction(tx);
     }
 
     return { success: true, withdrawal: item };
   }
 
-  public rejectWithdrawal(
+  public async rejectWithdrawal(
     withdrawalId: string,
     rejectionReason: string,
     adminNotes?: string,
-  ): { success: boolean; error?: string } {
+  ): Promise<{ success: boolean; error?: string }> {
     const withdrawals = this.getWithdrawals();
     const item = withdrawals.find((w) => w.id === withdrawalId);
     if (!item) return { success: false, error: 'Solicitação de saque não encontrada.' };
@@ -666,16 +706,14 @@ class StorageService {
     item.rejectionReason = rejectionReason || 'Dados bancários ou chave PIX incorreta.';
     item.adminNotes = adminNotes;
 
-    // REFUND TOKENS BACK TO THE USER!
     const users = this.getUsers();
     const userIdx = users.findIndex((u) => u.id === item.userId);
     if (userIdx !== -1) {
       users[userIdx].tokenBalance += item.tokenAmount;
       this.saveUsers(users);
-      supabaseService.upsertUser(users[userIdx]);
+      await supabaseService.upsertUser(users[userIdx]);
     }
 
-    // Add Refund Transaction
     const refundTx = this.addTransaction({
       userId: item.userId,
       userName: item.userName,
@@ -687,8 +725,11 @@ class StorageService {
     });
 
     this.saveWithdrawals(withdrawals);
-    supabaseService.upsertWithdrawal(item);
-    supabaseService.insertTransaction(refundTx);
+    const saved = await supabaseService.upsertWithdrawal(item);
+    if (!saved) {
+      return { success: false, error: 'Não foi possível registrar a recusa do saque no Supabase.' };
+    }
+    await supabaseService.insertTransaction(refundTx);
     return { success: true };
   }
 
@@ -711,7 +752,7 @@ class StorageService {
     const res = await supabaseService.fetchAllFromSupabase();
     if (res.success && res.data) {
       this.saveUsers(res.data.users);
-      this.updateSettings(res.data.settings);
+      localStorage.setItem(STORAGE_KEYS.SETTINGS, JSON.stringify(res.data.settings));
       this.saveWithdrawals(res.data.withdrawals);
       localStorage.setItem(STORAGE_KEYS.TRANSACTIONS, JSON.stringify(res.data.transactions));
 
